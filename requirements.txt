@@ -1,0 +1,6 @@
+google-genai>=1.0
+# MCP 2.x renamed FastMCP -> MCPServer and changed other APIs; this template is written for 1.x
+mcp>=1.12,<2
+fastapi>=0.110
+uvicorn[standard]>=0.29
+python-dotenv>=1.0

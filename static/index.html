@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yatra voice agent</title>
+<style>
+  :root { --bg:#faf9f7; --fg:#1f1d1a; --muted:#6b675f; --card:#fff; --line:#e4e1da; --accent:#3b5bdb; --tool:#f1ede4; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#161513; --fg:#f0ede6; --muted:#9a958b; --card:#1f1d1a; --line:#33302b; --accent:#7c93f0; --tool:#2a2723; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 system-ui, sans-serif; }
+  main { max-width:720px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  p.sub { margin:0 0 20px; color:var(--muted); font-size:14px; }
+  .bar { display:flex; gap:12px; align-items:center; margin-bottom:16px; }
+  button { font:inherit; padding:10px 20px; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer; }
+  button.stop { background:transparent; color:var(--accent); }
+  button:disabled { opacity:.5; cursor:default; }
+  #status { color:var(--muted); font-size:14px; }
+  #log { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; min-height:320px; max-height:60vh; overflow-y:auto; }
+  .line { margin:6px 0; padding:8px 12px; border-radius:10px; max-width:88%; word-wrap:break-word; }
+  .user { background:var(--accent); color:#fff; margin-left:auto; }
+  .agent { background:var(--tool); }
+  .tool { font:13px/1.4 ui-monospace, monospace; color:var(--muted); background:transparent; border:1px dashed var(--line); max-width:100%; }
+  .err { color:#c92a2a; }
+  .note { font-size:13px; color:var(--muted); margin-top:12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Yatra voice agent</h1>
+  <p class="sub">Try: “Find trains from Nagpur to Pune next Friday”, “hotels in Pune under 3000”, “what would it cost for 2 people for 3 nights?”</p>
+  <div class="bar">
+    <button id="start">Start call</button>
+    <button id="stop" class="stop" disabled>End call</button>
+    <span id="status">Idle</span>
+  </div>
+  <div id="log"></div>
+  <p class="note">Use headphones so the agent doesn't hear itself. You can interrupt it at any time.</p>
+</main>
+
+<script>
+const MIC_RATE = 16000, SPEAKER_RATE = 24000;
+let ws, stream, micCtx, playCtx, micNode, nextTime = 0, playing = [];
+let lastRole = null, lastEl = null;
+
+const $ = id => document.getElementById(id);
+const logEl = $("log");
+
+// AudioWorklet: captures mic audio, downsamples to 16 kHz, sends 40 ms PCM16 chunks.
+const workletSource = `
+class Capture extends AudioWorkletProcessor {
+  constructor() { super(); this.ratio = sampleRate / ${MIC_RATE}; this.phase = 0; this.sum = 0; this.n = 0; this.out = []; }
+  process(inputs) {
+    const ch = inputs[0][0];
+    if (!ch) return true;
+    for (let i = 0; i < ch.length; i++) {
+      this.sum += ch[i]; this.n++; this.phase++;
+      if (this.phase >= this.ratio) {
+        this.phase -= this.ratio;
+        this.out.push(this.sum / this.n); this.sum = 0; this.n = 0;
+      }
+    }
+    if (this.out.length >= 640) {
+      const pcm = new Int16Array(this.out.length);
+      for (let i = 0; i < pcm.length; i++) {
+        const s = Math.max(-1, Math.min(1, this.out[i]));
+        pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      }
+      this.port.postMessage(pcm.buffer, [pcm.buffer]);
+      this.out = [];
+    }
+    return true;
+  }
+}
+registerProcessor("capture", Capture);
+`;
+
+function setStatus(t) { $("status").textContent = t; }
+
+function addLine(cls, text) {
+  const el = document.createElement("div");
+  el.className = "line " + cls;
+  el.textContent = text;
+  logEl.appendChild(el);
+  logEl.scrollTop = logEl.scrollHeight;
+  return el;
+}
+
+function addSpeech(role, text) {
+  if (lastRole === role && lastEl) { lastEl.textContent += text; }
+  else { lastEl = addLine(role, text); lastRole = role; }
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+function playPcm(buf) {
+  const i16 = new Int16Array(buf, 0, buf.byteLength >> 1);
+  const f32 = new Float32Array(i16.length);
+  for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 32768;
+  const ab = playCtx.createBuffer(1, f32.length, SPEAKER_RATE);
+  ab.copyToChannel(f32, 0);
+  const src = playCtx.createBufferSource();
+  src.buffer = ab;
+  src.connect(playCtx.destination);
+  const now = playCtx.currentTime;
+  if (nextTime < now) nextTime = now + 0.05;
+  src.start(nextTime);
+  nextTime += ab.duration;
+  playing.push(src);
+  src.onended = () => { playing = playing.filter(s => s !== src); };
+}
+
+function stopPlayback() {           // used when the caller interrupts the agent
+  playing.forEach(s => { try { s.stop(); } catch {} });
+  playing = [];
+  nextTime = 0;
+}
+
+function onEvent(ev) {
+  switch (ev.type) {
+    case "user": case "agent": addSpeech(ev.type, ev.text); break;
+    case "interrupted": stopPlayback(); lastRole = null; break;
+    case "turn_complete": lastRole = null; break;
+    case "tool_call": addLine("tool", "🔧 " + ev.name + "(" + JSON.stringify(ev.args) + ")"); lastRole = null; break;
+    case "tool_result": addLine("tool", "↳ " + JSON.stringify(ev.result).slice(0, 300)); break;
+    case "error": addLine("err", "Error: " + ev.message); break;
+  }
+}
+
+async function start() {
+  $("start").disabled = true;
+  setStatus("Connecting…");
+  try {
+    playCtx = new AudioContext();
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 }
+    });
+    micCtx = new AudioContext();
+    await micCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([workletSource], { type: "text/javascript" })));
+    micNode = new AudioWorkletNode(micCtx, "capture");
+    micCtx.createMediaStreamSource(stream).connect(micNode);
+
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    ws = new WebSocket(`${proto}://${location.host}/ws`);
+    ws.binaryType = "arraybuffer";
+    ws.onopen = () => { setStatus("Live: speak now"); $("stop").disabled = false; };
+    ws.onmessage = e => (typeof e.data === "string" ? onEvent(JSON.parse(e.data)) : playPcm(e.data));
+    ws.onclose = () => end("Call ended");
+    ws.onerror = () => addLine("err", "WebSocket error");
+    micNode.port.onmessage = e => { if (ws && ws.readyState === 1) ws.send(e.data); };
+  } catch (err) {
+    addLine("err", "Could not start: " + err.message);
+    end("Idle");
+  }
+}
+
+function end(status) {
+  if (ws && ws.readyState <= 1) ws.close();
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  if (micCtx) micCtx.close();
+  if (playCtx) playCtx.close();
+  ws = stream = micCtx = playCtx = micNode = null;
+  stopPlayback();
+  $("start").disabled = false;
+  $("stop").disabled = true;
+  setStatus(status || "Idle");
+}
+
+$("start").onclick = start;
+$("stop").onclick = () => end("Call ended");
+</script>
+</body>
+</html>

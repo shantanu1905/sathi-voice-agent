@@ -5,14 +5,16 @@ Flow: MCP tool list -> Gemini function declarations (once at startup)
 """
 import json
 import logging
+import time
 from contextlib import AsyncExitStack
-from typing import Any
+from typing import Any, Awaitable, Callable, Optional
 
 from google.genai import types
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 log = logging.getLogger("mcp_hub")
+TraceCallback = Callable[[dict[str, Any]], Awaitable[None]]
 
 
 def _clean_schema(node: Any) -> Any:
@@ -25,12 +27,17 @@ def _clean_schema(node: Any) -> Any:
 
 
 class MCPHub:
-    def __init__(self, servers: dict[str, StdioServerParameters]):
+    def __init__(
+        self,
+        servers: dict[str, StdioServerParameters],
+        on_trace: Optional[TraceCallback] = None,
+    ):
         self._servers = servers
         self._stack = AsyncExitStack()
         self._sessions: dict[str, ClientSession] = {}
         self._tool_owner: dict[str, str] = {}
         self._declarations: list[types.FunctionDeclaration] = []
+        self.on_trace: Optional[TraceCallback] = on_trace
 
     async def start(self) -> None:
         # Start/stop must happen in the same asyncio task (FastAPI lifespan does this).
@@ -64,23 +71,92 @@ class MCPHub:
         """tool name -> server name"""
         return dict(self._tool_owner)
 
+    async def _emit_trace(self, event: dict[str, Any]) -> None:
+        if not self.on_trace:
+            return
+        try:
+            await self.on_trace(event)
+        except Exception as exc:
+            log.debug("Failed to emit trace event: %s", exc)
+
     async def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         """Run a tool. Always returns a dict (Gemini needs one); errors become {"error": ...}."""
         server = self._tool_owner.get(name)
         if server is None:
-            return {"error": f"Unknown tool '{name}'"}
+            err = f"Unknown tool '{name}'"
+            log.warning("TOOL ERROR  | server=UNKNOWN | tool=%s | %s", name, err)
+            return {"error": err}
+
+        trace_id = f"{name}-{int(time.time() * 1000)}"
+        start = time.perf_counter()
+
+        log.info("➡️  TOOL CALL   | server=%s | tool=%s | args=%s", server, name, json.dumps(args))
+        await self._emit_trace({
+            "type": "tool_trace",
+            "id": trace_id,
+            "status": "calling",
+            "server": server,
+            "tool": name,
+            "args": args,
+        })
+
         try:
             result = await self._sessions[server].call_tool(name, args)
         except Exception as exc:  # network/process failure, bad arguments, etc.
-            log.exception("Tool %s failed", name)
-            return {"error": f"{type(exc).__name__}: {exc}"}
+            elapsed_ms = round((time.perf_counter() - start) * 1000)
+            err = f"{type(exc).__name__}: {exc}"
+            log.exception("❌  TOOL ERROR  | server=%s | tool=%s | %dms | %s", server, name, elapsed_ms, err)
+            await self._emit_trace({
+                "type": "tool_trace",
+                "id": trace_id,
+                "status": "error",
+                "server": server,
+                "tool": name,
+                "args": args,
+                "ms": elapsed_ms,
+                "error": err,
+            })
+            return {"error": err}
 
+        elapsed_ms = round((time.perf_counter() - start) * 1000)
         text = "".join(c.text for c in result.content if getattr(c, "type", "") == "text")
+
         if result.isError:
-            return {"error": text or "Tool returned an error"}
+            err = text or "Tool returned an error"
+            log.error("❌  TOOL ERROR  | server=%s | tool=%s | %dms | %s", server, name, elapsed_ms, err)
+            await self._emit_trace({
+                "type": "tool_trace",
+                "id": trace_id,
+                "status": "error",
+                "server": server,
+                "tool": name,
+                "args": args,
+                "ms": elapsed_ms,
+                "error": err,
+            })
+            return {"error": err}
+
         if result.structuredContent is not None:
-            return result.structuredContent
-        try:
-            return {"result": json.loads(text)}
-        except json.JSONDecodeError:
-            return {"result": text}
+            parsed: dict[str, Any] = result.structuredContent
+        else:
+            try:
+                parsed = {"result": json.loads(text)}
+            except json.JSONDecodeError:
+                parsed = {"result": text}
+
+        preview = json.dumps(parsed)
+        if len(preview) > 350:
+            preview = preview[:350] + "..."
+
+        log.info("✅  TOOL RESULT | server=%s | tool=%s | %dms | %s", server, name, elapsed_ms, preview)
+        await self._emit_trace({
+            "type": "tool_trace",
+            "id": trace_id,
+            "status": "done",
+            "server": server,
+            "tool": name,
+            "args": args,
+            "ms": elapsed_ms,
+            "result_preview": preview,
+        })
+        return parsed

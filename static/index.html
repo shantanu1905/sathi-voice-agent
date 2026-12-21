@@ -5,13 +5,34 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Yatra voice agent</title>
 <style>
-  :root { --bg:#faf9f7; --fg:#1f1d1a; --muted:#6b675f; --card:#fff; --line:#e4e1da; --accent:#3b5bdb; --tool:#f1ede4; }
+  :root {
+    --bg:#faf9f7; --fg:#1f1d1a; --muted:#6b675f; --card:#fff;
+    --line:#e4e1da; --accent:#3b5bdb; --tool:#f1ede4;
+    --ok:#2f9e44; --err:#c92a2a; --run:#3b5bdb;
+  }
   @media (prefers-color-scheme: dark) {
-    :root { --bg:#161513; --fg:#f0ede6; --muted:#9a958b; --card:#1f1d1a; --line:#33302b; --accent:#7c93f0; --tool:#2a2723; }
+    :root {
+      --bg:#161513; --fg:#f0ede6; --muted:#9a958b; --card:#1f1d1a;
+      --line:#33302b; --accent:#7c93f0; --tool:#2a2723;
+      --ok:#51cf66; --err:#ff6b6b; --run:#7c93f0;
+    }
   }
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 system-ui, sans-serif; }
-  main { max-width:720px; margin:0 auto; padding:24px 16px 48px; }
+
+  .layout {
+    max-width:1160px;
+    margin:0 auto;
+    padding:24px 16px 48px;
+    display:grid;
+    grid-template-columns: minmax(0, 1fr) 360px;
+    gap:20px;
+    align-items:start;
+  }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }
+  }
+
   h1 { font-size:22px; margin:0 0 4px; }
   p.sub { margin:0 0 20px; color:var(--muted); font-size:14px; }
   .bar { display:flex; gap:12px; align-items:center; margin-bottom:16px; }
@@ -19,27 +40,127 @@
   button.stop { background:transparent; color:var(--accent); }
   button:disabled { opacity:.5; cursor:default; }
   #status { color:var(--muted); font-size:14px; }
-  #log { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; min-height:320px; max-height:60vh; overflow-y:auto; }
+
+  #log {
+    background:var(--card);
+    border:1px solid var(--line);
+    border-radius:12px;
+    padding:12px;
+    min-height:360px;
+    max-height:68vh;
+    overflow-y:auto;
+  }
   .line { margin:6px 0; padding:8px 12px; border-radius:10px; max-width:88%; word-wrap:break-word; }
   .user { background:var(--accent); color:#fff; margin-left:auto; }
   .agent { background:var(--tool); }
   .tool { font:13px/1.4 ui-monospace, monospace; color:var(--muted); background:transparent; border:1px dashed var(--line); max-width:100%; }
-  .err { color:#c92a2a; }
+  .err { color:var(--err); }
   .note { font-size:13px; color:var(--muted); margin-top:12px; }
+
+  /* Trace Panel */
+  .trace-panel {
+    background:var(--card);
+    border:1px solid var(--line);
+    border-radius:12px;
+    overflow:hidden;
+    display:flex;
+    flex-direction:column;
+    max-height:calc(100vh - 48px);
+    position:sticky;
+    top:24px;
+  }
+  .trace-header {
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    padding:10px 14px;
+    border-bottom:1px solid var(--line);
+    background:var(--tool);
+    font-size:13px;
+    font-weight:600;
+  }
+  .trace-clear {
+    font:12px/1 system-ui, sans-serif;
+    padding:5px 10px;
+    border-radius:6px;
+    border:1px solid var(--line);
+    background:var(--card);
+    color:var(--fg);
+    cursor:pointer;
+  }
+  .trace-list {
+    padding:10px;
+    overflow-y:auto;
+    display:flex;
+    flex-direction:column;
+    gap:8px;
+    font:12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .trace-empty {
+    color:var(--muted);
+    text-align:center;
+    padding:24px 8px;
+  }
+  .trace-card {
+    border:1px solid var(--line);
+    border-left:3px solid var(--run);
+    border-radius:8px;
+    padding:8px 10px;
+    background:var(--bg);
+  }
+  .trace-card.done { border-left-color: var(--ok); }
+  .trace-card.error { border-left-color: var(--err); }
+  .trace-top {
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+    gap:8px;
+    margin-bottom:4px;
+  }
+  .trace-tool { font-weight:700; color:var(--fg); word-break:break-word; }
+  .trace-badge {
+    font-size:11px;
+    white-space:nowrap;
+    padding:2px 7px;
+    border-radius:999px;
+    border:1px solid var(--line);
+    color:var(--run);
+  }
+  .trace-card.done .trace-badge { color:var(--ok); }
+  .trace-card.error .trace-badge { color:var(--err); }
+  .trace-body {
+    margin-top:4px;
+    white-space:pre-wrap;
+    word-break:break-word;
+    color:var(--muted);
+  }
+  .trace-body strong { color:var(--fg); }
 </style>
 </head>
 <body>
-<main>
-  <h1>Yatra voice agent</h1>
-  <p class="sub">Try: “Find trains from Nagpur to Pune next Friday”, “hotels in Pune under 3000”, “what would it cost for 2 people for 3 nights?”</p>
-  <div class="bar">
-    <button id="start">Start call</button>
-    <button id="stop" class="stop" disabled>End call</button>
-    <span id="status">Idle</span>
-  </div>
-  <div id="log"></div>
-  <p class="note">Use headphones so the agent doesn't hear itself. You can interrupt it at any time.</p>
-</main>
+<div class="layout">
+  <main>
+    <h1>Yatra voice agent</h1>
+    <p class="sub">Try: “Find trains from Nagpur to Pune next Friday”, “hotels in Pune under 3000”, “what would it cost for 2 people for 3 nights?”</p>
+    <div class="bar">
+      <button id="start">Start call</button>
+      <button id="stop" class="stop" disabled>End call</button>
+      <span id="status">Idle</span>
+    </div>
+    <div id="log"></div>
+    <p class="note">Use headphones so the agent doesn't hear itself. You can interrupt it at any time.</p>
+  </main>
+
+  <aside class="trace-panel" id="tracePanel">
+    <div class="trace-header">
+      <span>MCP Execution Trace</span>
+      <button class="trace-clear" id="traceClear" type="button">Clear</button>
+    </div>
+    <div class="trace-list" id="traceList">
+      <div class="trace-empty">Waiting for tool calls…</div>
+    </div>
+  </aside>
+</div>
 
 <script>
 const MIC_RATE = 16000, SPEAKER_RATE = 24000;
@@ -48,6 +169,9 @@ let lastRole = null, lastEl = null;
 
 const $ = id => document.getElementById(id);
 const logEl = $("log");
+const traceList = $("traceList");
+const traceCards = new Map();
+const pendingQueue = []; // pairs tool_call -> tool_result in FIFO order
 
 // AudioWorklet: captures mic audio, downsamples to 16 kHz, sends 40 ms PCM16 chunks.
 const workletSource = `
@@ -80,6 +204,13 @@ registerProcessor("capture", Capture);
 
 function setStatus(t) { $("status").textContent = t; }
 
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
 function addLine(cls, text) {
   const el = document.createElement("div");
   el.className = "line " + cls;
@@ -94,6 +225,90 @@ function addSpeech(role, text) {
   else { lastEl = addLine(role, text); lastRole = role; }
   logEl.scrollTop = logEl.scrollHeight;
 }
+
+function ensureTraceNotEmpty() {
+  const empty = traceList.querySelector(".trace-empty");
+  if (empty) empty.remove();
+}
+
+function renderTraceCard(card, data) {
+  const status = data.status || "calling";
+  card.className = "trace-card " + (status === "done" ? "done" : status === "error" ? "error" : "");
+  const serverPrefix = data.server ? escapeHtml(data.server) + " · " : "";
+  const badgeText = status === "calling"
+    ? serverPrefix + "running…"
+    : serverPrefix + (data.ms != null ? `${data.ms} ms` : status);
+
+  let html = `
+    <div class="trace-top">
+      <span class="trace-tool">${escapeHtml(data.tool || "tool")}</span>
+      <span class="trace-badge">${badgeText}</span>
+    </div>
+    <div class="trace-body"><strong>args:</strong> ${escapeHtml(JSON.stringify(data.args || {}, null, 2))}</div>
+  `;
+
+  if (data.result_preview) {
+    html += `<div class="trace-body"><strong>result:</strong> ${escapeHtml(data.result_preview)}</div>`;
+  } else if (data.error) {
+    html += `<div class="trace-body"><strong>error:</strong> ${escapeHtml(data.error)}</div>`;
+  }
+
+  card.innerHTML = html;
+}
+
+function traceCall(name, args) {
+  ensureTraceNotEmpty();
+  const card = document.createElement("div");
+  const entry = { card, tool: name, args, startedAt: performance.now() };
+  renderTraceCard(card, { tool: name, args, status: "calling" });
+  traceList.prepend(card);
+  pendingQueue.push(entry);
+}
+
+function traceResult(result) {
+  const entry = pendingQueue.shift();
+  const preview = JSON.stringify(result).slice(0, 350);
+  const isErr = result && (result.status === false || result.error);
+  if (entry) {
+    const ms = Math.round(performance.now() - entry.startedAt);
+    renderTraceCard(entry.card, {
+      tool: entry.tool,
+      args: entry.args,
+      status: isErr ? "error" : "done",
+      ms,
+      result_preview: isErr ? undefined : preview,
+      error: isErr ? preview : undefined
+    });
+  } else {
+    ensureTraceNotEmpty();
+    const card = document.createElement("div");
+    renderTraceCard(card, {
+      tool: "result",
+      args: {},
+      status: isErr ? "error" : "done",
+      result_preview: isErr ? undefined : preview,
+      error: isErr ? preview : undefined
+    });
+    traceList.prepend(card);
+  }
+}
+
+function handleRichTrace(ev) {
+  ensureTraceNotEmpty();
+  let card = traceCards.get(ev.id);
+  if (!card) {
+    card = document.createElement("div");
+    traceCards.set(ev.id, card);
+    traceList.prepend(card);
+  }
+  renderTraceCard(card, ev);
+}
+
+$("traceClear").onclick = () => {
+  traceCards.clear();
+  pendingQueue.length = 0;
+  traceList.innerHTML = '<div class="trace-empty">Waiting for tool calls…</div>';
+};
 
 function playPcm(buf) {
   const i16 = new Int16Array(buf, 0, buf.byteLength >> 1);
@@ -123,8 +338,18 @@ function onEvent(ev) {
     case "user": case "agent": addSpeech(ev.type, ev.text); break;
     case "interrupted": stopPlayback(); lastRole = null; break;
     case "turn_complete": lastRole = null; break;
-    case "tool_call": addLine("tool", "🔧 " + ev.name + "(" + JSON.stringify(ev.args) + ")"); lastRole = null; break;
-    case "tool_result": addLine("tool", "↳ " + JSON.stringify(ev.result).slice(0, 300)); break;
+    case "tool_call":
+      addLine("tool", "🔧 " + ev.name + "(" + JSON.stringify(ev.args) + ")");
+      traceCall(ev.name, ev.args);
+      lastRole = null;
+      break;
+    case "tool_result":
+      addLine("tool", "↳ " + JSON.stringify(ev.result).slice(0, 300));
+      traceResult(ev.result);
+      break;
+    case "tool_trace":
+      handleRichTrace(ev);
+      break;
     case "error": addLine("err", "Error: " + ev.message); break;
   }
 }

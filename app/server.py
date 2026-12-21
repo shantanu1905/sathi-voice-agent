@@ -4,7 +4,7 @@ WebSocket protocol (browser <-> server)
     browser -> server : binary frames = 16 kHz PCM16 mono microphone audio
     server -> browser : binary frames = 24 kHz PCM16 mono agent audio
                         text frames   = JSON events {"type": user|agent|tool_call|tool_result|
-                                                     interrupted|turn_complete|error, ...}
+                                                     tool_trace|interrupted|turn_complete|error, ...}
 """
 import asyncio
 import logging
@@ -74,6 +74,9 @@ async def voice_call(ws: WebSocket):
         finally:
             await audio_in.put(None)  # tells the agent the caller is gone
 
+    # Wire MCPHub live trace events to this WebSocket if MCPHub supports on_trace
+    app.state.hub.on_trace = send_event
+
     # Later: identify the caller (phone hash) and pass real context from memory.load_context()
     agent = LiveVoiceAgent(app.state.hub, caller_context=await memory.load_context(None))
     reader = asyncio.create_task(read_browser())
@@ -83,13 +86,17 @@ async def voice_call(ws: WebSocket):
         log.exception("Call %s failed", call_id)
         message = f"{type(exc).__name__}: {exc}"
         if "404" in str(exc):
-            message = (f"Gemini rejected the connection (HTTP 404) for model '{config.LIVE_MODEL}'. Check GEMINI_LIVE_MODEL "
-                       "and that the client uses api_version v1beta (app/config.py). Try: python -m scripts.probe_live_models")
+            message = (
+                f"Gemini rejected the connection (HTTP 404) for model '{config.LIVE_MODEL}'. "
+                "Check GEMINI_LIVE_MODEL and that the client uses api_version v1beta (app/config.py). "
+                "Try: python -m scripts.probe_live_models"
+            )
         try:
             await ws.send_json({"type": "error", "message": message})
         except Exception:
             pass
     finally:
+        app.state.hub.on_trace = None
         reader.cancel()
         await memory.save_call(call_id, agent.transcript, agent.tool_log)
         try:

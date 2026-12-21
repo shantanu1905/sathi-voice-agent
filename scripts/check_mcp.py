@@ -16,19 +16,42 @@ async def main() -> None:
     try:
         print("\nTools (name -> server):")
         for name, server in hub.tool_names.items():
-            print(f"  {name:24s} {server}")
+            print(f"  {name:28s} {server}")
 
-        print("\nSchema sent to Gemini for search_hotels:")
-        decl = next(d for d in hub.function_declarations if d.name == "search_hotels")
+        print("\nSchema sent to Gemini for search_trains:")
+        decl = next(d for d in hub.function_declarations if d.name == "search_trains")
         print(json.dumps(decl.parameters_json_schema, indent=2))
 
         calls = [
-            ("search_trains", {"origin": "Nagpur", "destination": "Pune", "date": "2027-01-15"}),
-            ("check_seat_availability", {"train_number": "12345", "date": "2027-01-15", "travel_class": "3A"}),
+            # --- Trains server (updated tools & schemas) ---
+            ("get_station_code", {"station_name": "Nagpur"}),
+            ("get_all_station_codes", {"station_name": "Pune"}),
+            ("search_trains", {"from_station_code": "NGP", "to_station_code": "PUNE", "travel_date": "2027-01-15"}),
+            ("analyze_trains_for_route", {"from_station_code": "NGP", "to_station_code": "PUNE", "travel_date": "2027-01-15"}),
+            ("get_cheapest_trains", {"from_station_code": "NGP", "to_station_code": "PUNE", "travel_date": "2027-01-15", "class_preference": "SL", "limit": 3}),
+            ("get_fastest_trains", {"from_station_code": "NGP", "to_station_code": "PUNE", "travel_date": "2027-01-15", "limit": 3}),
+            (
+                "analyze_train_itinerary",
+                {
+                    "option_name": "Nagpur to Pune Test",
+                    "legs": [
+                        {
+                            "mode": "train",
+                            "from": "Nagpur",
+                            "to": "Pune",
+                            "from_code": "NGP",
+                            "to_code": "PUNE",
+                            "journey_date": "2027-01-15",
+                        }
+                    ],
+                },
+            ),
+            # --- Other servers (unchanged) ---
             ("search_hotels", {"city": "Pune", "check_in": "2027-01-15", "nights": 3, "max_price_per_night": 3000}),
             ("estimate_trip_cost", {"travelers": 2, "nights": 3, "train_fare_per_person": 900, "hotel_per_night": 2500}),
             ("save_note", {"text": "check-script note"}),
             ("list_notes", {"limit": 2}),
+            # --- Error handling checks ---
             ("search_hotels", {"city": "Pune"}),            # missing required arg -> error dict
             ("not_a_tool", {}),                              # unknown tool -> error dict
         ]
